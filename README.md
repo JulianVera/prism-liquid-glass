@@ -10,8 +10,7 @@
 </p>
 
 An infinite, scroll and touch-driven luxury WebGL interactive experience rendered with **three.js**, animated with **GSAP**, synthesized with **Web Audio API soundscapes**, and finished with a custom liquid-glass refraction lens shader.
-
-Crafted & Developed by **Saad Khalid**.
+.
 
 🌐 **Live Production Experience**: [https://liquid-glass-carousel-taupe.vercel.app](https://liquid-glass-carousel-taupe.vercel.app)
 
