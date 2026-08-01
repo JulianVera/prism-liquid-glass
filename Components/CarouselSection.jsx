@@ -1,18 +1,41 @@
 "use client";
 
 // React wrapper around the carousel. All the WebGL/animation logic lives in
-// lib/carousel/engine.js — this component owns the DOM overlay: navbar,
-// heading, counter, "View" cursor label, bottom focus control bar, modal drawer, and keybindings.
+// lib/carousel/engine.js — this component owns the DOM overlay: studio toggle,
+// heading, counter, cursor label, focus control bar, modal drawer, and keybindings.
 import React, { useEffect, useRef, useState } from "react";
 import { gsap } from "gsap";
-import { PROJECTS, ENTRY, UI_ANIM } from "@/lib/carousel/config";
+import { PROJECTS, ENTRY, UI_ANIM, AUTO_TOUR } from "@/lib/carousel/config";
 import { createCarousel } from "@/lib/carousel/engine";
 import { createCarouselGui } from "@/lib/carousel/gui";
 import { soundFx } from "@/lib/carousel/audio";
 import Navbar from "./Navbar";
 import ProjectModal from "./ProjectModal";
 
-const CATEGORIES = ["All", "WebGL", "Spatial", "Automotive", "Fashion", "Hardware"];
+const ChevronIcon = ({ dir }) => {
+  const rotate =
+    dir === "up"
+      ? "rotate-180"
+      : dir === "left"
+        ? "rotate-90"
+        : dir === "right"
+          ? "-rotate-90"
+          : "";
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={`w-4 h-4 ${rotate}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+};
 
 const CarouselSection = () => {
   const mountRef = useRef(null);
@@ -22,15 +45,22 @@ const CarouselSection = () => {
   const engineRef = useRef(null);
   const guiRef = useRef(null);
   const revealPlayedRef = useRef(false);
+  const litTimerRef = useRef(null);
+  const focusedRef = useRef(false);
+  const modalOpenRef = useRef(false);
+  const tourStartRef = useRef(0);
+  const progressBarRef = useRef(null);
 
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const [entryDone, setEntryDone] = useState(false);
-  const [currentTheme, setCurrentTheme] = useState("sapphire");
   const [modalOpen, setModalOpen] = useState(false);
   const [showGui, setShowGui] = useState(false);
-  const [autoPlay, setAutoPlay] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState("All");
+  const [litDir, setLitDir] = useState(null);
+  const [autoPlay, setAutoPlay] = useState(AUTO_TOUR.enabledByDefault);
+
+  focusedRef.current = focused;
+  modalOpenRef.current = modalOpen;
 
   // ---- engine lifecycle ----
   useEffect(() => {
@@ -50,38 +80,9 @@ const CarouselSection = () => {
       engine.destroy();
       engineRef.current = null;
       guiRef.current = null;
+      if (litTimerRef.current) clearTimeout(litTimerRef.current);
     };
   }, []);
-
-  // ---- Auto Tour Interval ----
-  useEffect(() => {
-    if (!autoPlay || focused || modalOpen) return;
-    const timer = setInterval(() => {
-      if (engineRef.current) {
-        const nextIdx = (active + 1) % PROJECTS.length;
-        engineRef.current.jumpToIndex(nextIdx);
-      }
-    }, 4500);
-    return () => clearInterval(timer);
-  }, [autoPlay, focused, modalOpen, active]);
-
-  // ---- theme switching ----
-  const handleSelectTheme = (preset) => {
-    setCurrentTheme(preset.id);
-    engineRef.current?.setTheme(preset);
-  };
-
-  // ---- category filtering ----
-  const handleSelectCategory = (cat) => {
-    setSelectedCategory(cat);
-    if (cat === "All") return;
-    const matchIdx = PROJECTS.findIndex(
-      (p) => p.category?.toLowerCase().includes(cat.toLowerCase()) || p.tags?.some(t => t.toLowerCase().includes(cat.toLowerCase()))
-    );
-    if (matchIdx !== -1 && engineRef.current) {
-      engineRef.current.jumpToIndex(matchIdx);
-    }
-  };
 
   // ---- GUI toggle ----
   const handleToggleGui = () => {
@@ -95,21 +96,113 @@ const CarouselSection = () => {
     });
   };
 
+  const flashDir = (dir) => {
+    setLitDir(dir);
+    if (litTimerRef.current) clearTimeout(litTimerRef.current);
+    litTimerRef.current = setTimeout(() => setLitDir(null), 280);
+  };
+
+  const resetTourClock = () => {
+    tourStartRef.current = performance.now();
+    if (progressBarRef.current) {
+      progressBarRef.current.style.transform = "scaleX(0)";
+    }
+  };
+
+  const setBarProgress = (p) => {
+    if (progressBarRef.current) {
+      progressBarRef.current.style.transform = `scaleX(${p})`;
+    }
+  };
+
+  const handleNav = (dir) => {
+    if (modalOpenRef.current) return;
+    flashDir(dir);
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    if (dir === "left") {
+      engine.stepBy(-1);
+      resetTourClock();
+    } else if (dir === "right") {
+      engine.stepBy(1);
+      resetTourClock();
+    } else if (dir === "up" || dir === "down") {
+      if (focusedRef.current) engine.closeFocus();
+      else engine.openFocus?.();
+    }
+  };
+
+  // ---- Auto Tour + live progress bar ----
+  useEffect(() => {
+    resetTourClock();
+  }, [active]);
+
+  useEffect(() => {
+    if (!autoPlay || (!entryDone && ENTRY.enabled)) {
+      setBarProgress(0);
+      return;
+    }
+
+    tourStartRef.current = performance.now();
+    let pausedAccum = 0;
+    let pauseStarted = null;
+    let advanced = false;
+    let raf;
+
+    const tick = (now) => {
+      const isPaused = focusedRef.current || modalOpenRef.current;
+
+      if (isPaused) {
+        if (pauseStarted == null) pauseStarted = now;
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+
+      if (pauseStarted != null) {
+        pausedAccum += now - pauseStarted;
+        pauseStarted = null;
+      }
+
+      const elapsed = now - tourStartRef.current - pausedAccum;
+      const p = Math.min(1, elapsed / AUTO_TOUR.intervalMs);
+      setBarProgress(p);
+
+      if (p >= 1 && !advanced) {
+        advanced = true;
+        flashDir("right");
+        engineRef.current?.stepBy(1);
+      }
+
+      raf = requestAnimationFrame(tick);
+    };
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [autoPlay, entryDone, active]);
+
   // ---- keyboard shortcuts ----
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (modalOpen) {
+      if (modalOpenRef.current) {
         if (e.key === "Escape") setModalOpen(false);
         return;
       }
 
       if (e.key === "ArrowRight") {
-        const next = (active + 1) % PROJECTS.length;
-        engineRef.current?.jumpToIndex(next);
+        e.preventDefault();
+        handleNav("right");
       } else if (e.key === "ArrowLeft") {
-        const prev = active > 0 ? active - 1 : PROJECTS.length - 1;
-        engineRef.current?.jumpToIndex(prev);
-      } else if (e.key === "Escape" && focused) {
+        e.preventDefault();
+        handleNav("left");
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        handleNav("up");
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        handleNav("down");
+      } else if (e.key === "Escape" && focusedRef.current) {
+        flashDir("down");
         engineRef.current?.closeFocus();
       } else if (e.key === "m" || e.key === "M") {
         soundFx.toggleMute();
@@ -120,7 +213,7 @@ const CarouselSection = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [focused, modalOpen, active]);
+  }, []);
 
   // ---- overlay text transitions ----
   useEffect(() => {
@@ -173,20 +266,29 @@ const CarouselSection = () => {
 
   const activeProject = PROJECTS[active] || PROJECTS[0];
 
+  const chevronBtn = (dir, label) => (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={() => {
+        soundFx.playClick();
+        handleNav(dir);
+      }}
+      className={`w-10 h-10 flex items-center justify-center rounded-full border border-white/25 bg-white/5 text-white/40 backdrop-blur-md transition-colors duration-150 hover:text-white/70 hover:border-white/40 ${
+        litDir === dir ? "chevron-lit" : ""
+      }`}
+    >
+      <ChevronIcon dir={dir} />
+    </button>
+  );
+
   return (
-    <div className="h-[100dvh] h-screen w-screen relative overflow-hidden bg-white select-none touch-none">
-      {/* Top Header Navbar */}
-      <Navbar
-        currentTheme={currentTheme}
-        onSelectTheme={handleSelectTheme}
-        onToggleGui={handleToggleGui}
-        showGui={showGui}
-        autoPlay={autoPlay}
-        onToggleAutoPlay={() => setAutoPlay(!autoPlay)}
-        selectedCategory={selectedCategory}
-        onSelectCategory={handleSelectCategory}
-        categories={CATEGORIES}
-      />
+    <div
+      className={`h-[100dvh] h-screen w-screen relative overflow-hidden prism-square-grid select-none touch-none${
+        focused ? " is-focused" : ""
+      }`}
+    >
+      <Navbar onToggleGui={handleToggleGui} showGui={showGui} />
 
       {/* WebGL Canvas Mount */}
       <div ref={mountRef} className="h-full w-full relative" />
@@ -198,7 +300,7 @@ const CarouselSection = () => {
         style={ENTRY.enabled ? { opacity: 0, visibility: "hidden" } : undefined}
       >
         <div className="flex flex-col items-center justify-center text-center max-w-lg">
-          <p className="text-xs uppercase font-mono tracking-widest text-cyan-300 mb-1">
+          <p className="text-xs uppercase font-mono tracking-widest text-white/60 mb-1">
             {activeProject.brand}
           </p>
           <h1 className="text-2xl md:text-4xl font-bold tracking-tight text-white mb-2">
@@ -213,7 +315,7 @@ const CarouselSection = () => {
       {/* Counter Overlay */}
       <div
         ref={counterRef}
-        className="absolute px-4 left-1/2 bottom-[10%] md:bottom-[12%] text-black pointer-events-none"
+        className="absolute px-4 left-1/2 bottom-[18%] md:bottom-[16%] text-black pointer-events-none"
         style={ENTRY.enabled ? { opacity: 0, visibility: "hidden" } : undefined}
       >
         <p className="text-center text-sm md:text-base font-mono font-medium tracking-wider">
@@ -228,12 +330,81 @@ const CarouselSection = () => {
         className="fixed top-4 left-4 z-50 pointer-events-none text-white text-xs font-mono uppercase tracking-widest whitespace-nowrap mix-blend-exclusion bg-white/20 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/30"
         style={{ willChange: "transform" }}
       >
-        Inspect ↗
+        Ver ↗
       </div>
 
-      {/* Floating Focus Mode Control Pill (Bottom Center - Zero Collision) */}
+      {/* Direction pad — tour progress + chevrons */}
+      {!modalOpen && (
+        <div
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-auto"
+          style={{
+            opacity: entryDone || !ENTRY.enabled ? 1 : 0,
+            transition: "opacity 0.4s ease",
+          }}
+        >
+          <div className="flex flex-col gap-2 p-2 rounded-2xl bg-neutral-950/70 border border-white/15 backdrop-blur-xl">
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playClick();
+                setAutoPlay((v) => {
+                  const next = !v;
+                  if (next) resetTourClock();
+                  else setBarProgress(0);
+                  return next;
+                });
+              }}
+              className="group w-full px-1 pt-1 pb-0.5 text-left"
+              title={autoPlay ? "Pausar auto-tour" : "Reanudar auto-tour"}
+              aria-pressed={autoPlay}
+              aria-label={autoPlay ? "Pausar auto-tour" : "Reanudar auto-tour"}
+            >
+              <div className="flex items-center justify-between mb-1.5 px-0.5">
+                <span
+                  className={`text-[10px] font-mono uppercase tracking-widest transition-colors ${
+                    autoPlay ? "text-white/55" : "text-white/25"
+                  }`}
+                >
+                  Tour
+                </span>
+                <span
+                  className={`text-[10px] font-mono uppercase tracking-widest transition-colors ${
+                    autoPlay
+                      ? focused
+                        ? "text-white/35"
+                        : "text-white/40"
+                      : "text-white/20"
+                  }`}
+                >
+                  {autoPlay ? (focused ? "Paused" : "On") : "Off"}
+                </span>
+              </div>
+              <div className="h-[3px] w-full rounded-full bg-white/10 overflow-hidden">
+                <div
+                  ref={progressBarRef}
+                  className={`h-full w-full rounded-full origin-left ${
+                    autoPlay ? "bg-white/80" : "bg-white/20"
+                  }`}
+                  style={{ transform: "scaleX(0)", willChange: "transform" }}
+                />
+              </div>
+            </button>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <span />
+              {chevronBtn("up", "Abrir / cerrar focus (↑)")}
+              <span />
+              {chevronBtn("left", "Anterior (←)")}
+              {chevronBtn("down", "Abrir / cerrar focus (↓)")}
+              {chevronBtn("right", "Siguiente (→)")}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Focus Mode Control Pill */}
       <div
-        className="fixed bottom-8 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-neutral-950/90 border border-white/20 backdrop-blur-2xl px-4 py-2 rounded-full shadow-2xl transition-all duration-500"
+        className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 bg-neutral-950/90 border border-white/20 backdrop-blur-2xl px-4 py-2 rounded-full shadow-2xl transition-all duration-500"
         style={{
           transform: focused ? "translate(-50%, 0)" : "translate(-50%, 150%)",
           opacity: focused ? 1 : 0,
@@ -244,64 +415,29 @@ const CarouselSection = () => {
           type="button"
           onClick={() => {
             soundFx.playClick();
-            const prev = active > 0 ? active - 1 : PROJECTS.length - 1;
-            engineRef.current?.jumpToIndex(prev);
-          }}
-          className="px-3 py-1.5 rounded-full border border-white/20 hover:border-white/50 text-white text-xs font-mono transition-all"
-          title="Previous Project"
-        >
-          ← Prev
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playClick();
             setModalOpen(true);
           }}
-          className="px-5 py-1.5 rounded-full bg-cyan-400 text-black font-semibold text-xs font-mono uppercase tracking-wider hover:bg-white transition-all shadow-md flex items-center gap-1.5"
+          className="px-5 py-1.5 rounded-full bg-white text-black font-semibold text-xs font-mono uppercase tracking-wider hover:bg-neutral-200 transition-all shadow-md flex items-center gap-1.5"
         >
-          <span>Inspect Case Study</span>
+          <span>Ver perfil</span>
           <span>↗</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            soundFx.playClick();
-            const next = (active + 1) % PROJECTS.length;
-            engineRef.current?.jumpToIndex(next);
-          }}
-          className="px-3 py-1.5 rounded-full border border-white/20 hover:border-white/50 text-white text-xs font-mono transition-all"
-          title="Next Project"
-        >
-          Next →
         </button>
 
         <span className="w-px h-4 bg-white/20 mx-1" />
 
         <button
           type="button"
-          onClick={() => engineRef.current?.closeFocus()}
-          aria-label="Close focus mode"
-          className="px-3 py-1.5 rounded-full border border-red-500/40 bg-red-500/10 hover:bg-red-500 hover:text-white text-red-300 text-xs font-mono transition-all"
+          onClick={() => {
+            flashDir("down");
+            engineRef.current?.closeFocus();
+          }}
+          aria-label="Cerrar modo focus"
+          className="px-3 py-1.5 rounded-full border border-white/40 bg-white/10 hover:bg-white hover:text-black text-white/80 text-xs font-mono transition-all"
         >
           Exit [Esc]
         </button>
       </div>
 
-      {/* Keyboard Helper Footer */}
-      <div className="fixed bottom-4 left-6 z-40 hidden md:flex items-center gap-3 text-[10px] font-mono text-black/50 pointer-events-none">
-        <span>[← / →] Traverse</span>
-        <span>•</span>
-        <span>[Click] Focus Card</span>
-        <span>•</span>
-        <span>[M] Mute Sound</span>
-        <span>•</span>
-        <span>[G] Shader Studio</span>
-      </div>
-
-      {/* Extended Case Study Modal */}
       <ProjectModal
         project={activeProject}
         isOpen={modalOpen}

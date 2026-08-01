@@ -6,6 +6,28 @@
   }
 }
 
+/* Square grid backdrop — shows through transparent WebGL clear.
+   Avoid the `bg-*` prefix: Tailwind v4 strips custom rules that look like utilities.
+   Line color via custom property so focus can swap white → black cleanly
+   (background-image itself does not interpolate). */
+.prism-square-grid {
+  --grid-bg: #000000;
+  --grid-line: rgba(255, 255, 255, 0.12);
+  background-color: var(--grid-bg);
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+  transition: background-color 0.85s cubic-bezier(0.16, 1, 0.3, 1),
+    --grid-line 0.85s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Focus mode: white stage + black grid (inverted cards) */
+.prism-square-grid.is-focused {
+  --grid-bg: #ffffff;
+  --grid-line: rgba(0, 0, 0, 0.12);
+}
+
 .font-mono {
   font-family: var(--font-mono), monospace;
 }
@@ -23,6 +45,29 @@
 
 .animate-fade-in {
   animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes chevronPulse {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 0.35;
+    transform: scale(1);
+  }
+}
+
+.chevron-lit {
+  animation: chevronPulse 0.28s ease-out forwards;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 18px rgba(255, 255, 255, 0.35);
 }
 
 /* Custom scrollbars & smooth transitions */
